@@ -1,5 +1,5 @@
-// Integración con WhatsApp Web: usa sus propios módulos internos (window.require) para
-// subir el audio, enviar el sticker con stickerAudio y abrir el diálogo nativo de "Reenviar".
+// WhatsApp Web integration: uses its internal modules (window.require) to
+// upload audio, send the sticker with stickerAudio, and open the native "Forward" dialog.
 (() => {
   const WAAS = (window.WAAS = window.WAAS || {});
   const log = (lvl, ev, data) => WAAS.log(lvl, ev, data);
@@ -14,12 +14,12 @@
     "WAWebFindChatAction", "WAWebSendMsgResultAction", "WAWebAck", "WALogger", "react",
   ];
 
-  // ------------------------------------------------------------ acceso a módulos
+  // ------------------------------------------------------------ module access
   function hasLoader() { return typeof window.require === "function" && typeof window.__d === "function"; }
 
   function ns(name) {
     if (typeof window.importNamespace === "function") {
-      try { const m = window.importNamespace(name); if (m) return m; } catch (e) { /* probar require */ }
+      try { const m = window.importNamespace(name); if (m) return m;       } catch (e) { /* try require */ }
     }
     return window.require(name);
   }
@@ -28,10 +28,10 @@
     return m && m.default !== undefined ? m.default : m;
   }
   async function load(name, timeoutMs = 15000) {
-    try { return ns(name); } catch (e) { /* puede ser un módulo diferido */ }
-    if (typeof window.requireLazy !== "function") throw new Error(`Módulo ${name} no disponible y no hay requireLazy`);
+    try { return ns(name); } catch (e) { /* may be a deferred module */ }
+    if (typeof window.requireLazy !== "function") throw new Error(`Module ${name} unavailable and requireLazy is not available`);
     await new Promise((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error(`Tiempo agotado cargando el módulo ${name}`)), timeoutMs);
+      const t = setTimeout(() => reject(new Error(`Timed out loading module ${name}`)), timeoutMs);
       window.requireLazy([name], () => { clearTimeout(t); resolve(); });
     });
     return ns(name);
@@ -53,11 +53,11 @@
     return out;
   }
 
-  // ------------------------------------------------------------ diagnóstico
+  // ------------------------------------------------------------ diagnostics
   W.diagnose = async function () {
     const mods = {};
     for (const n of NEEDED) {
-      try { const m = ns(n); mods[n] = m ? "ok" : "vacío"; } catch (e) { mods[n] = "falta: " + e.message.slice(0, 120); }
+      try { const m = ns(n); mods[n] = m ? "ok" : "empty"; } catch (e) { mods[n] = "missing: " + e.message.slice(0, 120); }
     }
     let caps = null;
     try { caps = await WAAS.capabilities(); } catch (e) { caps = { error: e.message }; }
@@ -67,14 +67,14 @@
       extension: WAAS.VERSION,
       waVersion: waVersion(),
       loader: { require: typeof window.require, importNamespace: typeof window.importNamespace, requireLazy: typeof window.requireLazy },
-      modulos: mods,
-      abPropsOriginales: W._abOriginal || abValues(),
-      abPropsActuales: abValues(),
-      navegador: caps,
-      chatAbierto: activeChat,
-      gatingForzado: !!W._forced,
+      modules: mods,
+      originalABProps: W._abOriginal || abValues(),
+      currentABProps: abValues(),
+      browser: caps,
+      openChat: activeChat,
+      forcedGating: !!W._forced,
     };
-    log("info", "diagnostico", d);
+    log("info", "diagnostics", d);
     return d;
   };
 
@@ -82,15 +82,15 @@
     try {
       const id = chat.id;
       return {
-        tipo: id.isGroup && id.isGroup() ? "grupo" : id.server === "lid" ? "lid" : id.isUser && id.isUser() ? "usuario" : String(id.server),
+        type: id.isGroup && id.isGroup() ? "group" : id.server === "lid" ? "lid" : id.isUser && id.isUser() ? "user" : String(id.server),
         id: WAAS.maskIds(String(id._serialized || id)),
-        nombre: WAAS.maskIds(String(chat.formattedTitle || chat.name || "")).slice(0, 40),
+        name: WAAS.maskIds(String(chat.formattedTitle || chat.name || "")).slice(0, 40),
       };
     } catch (e) { return { error: e.message }; }
   }
   W.describeChat = describeChat;
 
-  // ------------------------------------------------------------ activar stickers con sonido (local)
+  // ------------------------------------------------------------ enable sound stickers (local)
   W.forceSoundStickers = function () {
     if (W._forced) return true;
     W._abOriginal = abValues();
@@ -107,9 +107,9 @@
         AB.getABPropConfigValue = patched;
       }
       method = "WAWebABProps";
-    } catch (e) { log("warn", "gating:abprops-fallo", e); }
+    } catch (e) { log("warn", "gating:abprops-failed", e); }
     let G;
-    try { G = ns("WAWebSoundStickerGating"); } catch (e) { log("error", "gating:modulo-falta", e); }
+    try { G = ns("WAWebSoundStickerGating"); } catch (e) { log("error", "gating:module-missing", e); }
     const ok = () => { try { return G.isSoundStickerCreationEnabled() === true && G.isSoundStickerConsumptionEnabled() === true; } catch (e) { return false; } };
     if (G && !ok()) {
       try {
@@ -117,14 +117,14 @@
         G.isSoundStickerCreationEnabled = () => true;
         G.isSoundStickerPlaybackEnabled = () => true;
         method = "WAWebSoundStickerGating";
-      } catch (e) { log("warn", "gating:modulo-fallo", e); }
+      } catch (e) { log("warn", "gating:module-failed", e); }
     }
     W._forced = !!G && ok();
-    log(W._forced ? "info" : "error", "gating:forzar", { metodo: method, original: W._abOriginal, ahora: abValues(), activo: W._forced });
+    log(W._forced ? "info" : "error", "gating:force", { method, original: W._abOriginal, now: abValues(), active: W._forced });
     return W._forced;
   };
 
-  // ------------------------------------------------------------ registrar logs internos de WA durante una operación
+  // ------------------------------------------------------------ hook internal WA logs during an operation
   W.hookWALogger = function () {
     if (W._loggerHooked) return;
     try {
@@ -141,15 +141,15 @@
               for (let i = 0; i < strings.length; i++) msg += strings[i] + (i < vals.length ? String(vals[i]) : "");
               if (lvl !== "LOG" || RELEVANT.test(msg)) log(lvl === "ERROR" ? "error" : lvl === "WARN" ? "warn" : "info", "wa-" + lvl.toLowerCase(), msg);
             }
-          } catch (e) { /* nunca romper el logger de WA */ }
+          } catch (e) { /* never break the WA logger */ }
           return orig.apply(this, arguments);
         };
         wrapped.__waas = true;
         L[lvl] = wrapped;
       }
       W._loggerHooked = true;
-      log("info", "walogger:enganchado", null);
-    } catch (e) { log("warn", "walogger:no-enganchado", e); }
+      log("info", "walogger:hooked", null);
+    } catch (e) { log("warn", "walogger:not-hooked", e); }
   };
 
   // ------------------------------------------------------------ chats
@@ -168,17 +168,17 @@
         if (!wid) continue;
         firstWid = firstWid || wid;
         const c = CC.get(wid) || CC.get(String(wid._serialized || wid));
-        if (c) { log("info", "chat-propio:encontrado", { via: g, chat: describeChat(c) }); return c; }
-      } catch (e) { /* siguiente */ }
+        if (c) { log("info", "self-chat:found", { via: g, chat: describeChat(c) }); return c; }
+      } catch (e) { /* try next */ }
     }
-    if (!firstWid) throw new Error("No se pudo obtener tu propio número");
+    if (!firstWid) throw new Error("Could not get your own phone number");
     const r = await ns("WAWebFindChatAction").findOrCreateLatestChat(firstWid, "forwardSelectedModals");
     const chat = r && (r.chat || r);
-    log("info", "chat-propio:creado", { chat: describeChat(chat) });
+    log("info", "self-chat:created", { chat: describeChat(chat) });
     return chat;
   };
 
-  // ------------------------------------------------------------ subida del audio
+  // ------------------------------------------------------------ audio upload
   function toB64(v) {
     if (v == null) return v;
     if (typeof v === "string") return v;
@@ -194,7 +194,7 @@
   W.uploadAudio = async function (oggBlob, seconds, chat) {
     const MT = ns("WAWebMmsMediaTypes").MEDIA_TYPES;
     let uploadOrigin = 1;
-    try { uploadOrigin = def("WAWebMediaGetUploadOriginForChat")(chat); } catch (e) { log("warn", "subida:origen", e); }
+    try { uploadOrigin = def("WAWebMediaGetUploadOriginForChat")(chat); } catch (e) {     log("warn", "upload:origin", e); }
     const params = {
       blob: oggBlob, type: MT.AUDIO, signal: new AbortController().signal, uploadQpl: noopQpl,
       uploadOrigin, fileOrigin: undefined, userUploadAttemptCount: 0, forwardedFromWeb: false, isViewOnce: false, isHdPhoto: false,
@@ -205,7 +205,7 @@
       res = await def("WAWebUploadManagerMainThread").encryptAndUpload(params, metrics);
       via = "MainThread";
     } catch (e) {
-      log("warn", "subida:mainthread-fallo", e);
+      log("warn", "upload:main-thread-failed", e);
       res = await def("WAWebUploadManager").encryptAndUpload(params);
       via = "UploadManager";
     }
@@ -224,21 +224,21 @@
     };
     let complete = null;
     try { complete = ns("WAWebSoundStickerUtils").isCompleteStickerAudio(stickerAudio); } catch (e) { complete = "error: " + e.message; }
-    log(complete === true ? "info" : "error", "subida:audio", {
+    log(complete === true ? "info" : "error", "upload:audio", {
       via,
-      tiposRespuesta: Object.fromEntries(Object.entries(res || {}).map(([k, v]) => [k, v == null ? String(v) : v.constructor ? v.constructor.name : typeof v])),
+      responseTypes: Object.fromEntries(Object.entries(res || {}).map(([k, v]) => [k, v == null ? String(v) : v.constructor ? v.constructor.name : typeof v])),
       directPath: stickerAudio.directPath ? stickerAudio.directPath.split("?")[0] : null,
-      tieneUrl: !!stickerAudio.deprecatedMms3Url,
+      hasUrl: !!stickerAudio.deprecatedMms3Url,
       mediaKeyBytes: b64Len(stickerAudio.mediaKey),
       encFilehashBytes: b64Len(stickerAudio.encFilehash),
       filehash, size: stickerAudio.size, duration: seconds,
       isCompleteStickerAudio: complete,
     });
-    if (complete !== true) throw new Error("WhatsApp no considera válido el audio subido (isCompleteStickerAudio=" + complete + ")");
+    if (complete !== true) throw new Error("WhatsApp does not consider the uploaded audio valid (isCompleteStickerAudio=" + complete + ")");
     return stickerAudio;
   };
 
-  // ------------------------------------------------------------ envío del sticker
+  // ------------------------------------------------------------ sticker sending
   W.sendSticker = async function (chat, webpBlob, info, stickerAudio) {
     const Opaque = def("WAWebMediaOpaqueData");
     const MediaPrep = def("WAWebMediaPrep");
@@ -248,19 +248,19 @@
       fullWidth: info.lado || 512, fullHeight: info.lado || 512, isAnimated: !!info.isAnimated, emojis: ["🔊"],
     };
     const prep = new MediaPrep("sticker", Promise.resolve(data));
-    log("info", "envio:preparado", { chat: describeChat(chat), webpBytes: webpBlob.size, conAudio: !!stickerAudio });
+    log("info", "send:prepared", { chat: describeChat(chat), webpBytes: webpBlob.size, withAudio: !!stickerAudio });
     const res = await prep.sendToChat({ chat, options: stickerAudio ? { stickerAudio } : {} });
     const OK = ns("WAWebSendMsgResultAction").SendMsgResult.OK;
     const msg = res && res.msg;
-    const resumen = {
-      resultado: res && res.messageSendResult,
+    const summary = {
+      result: res && res.messageSendResult,
       ok: res && res.messageSendResult === OK,
       msgId: msg && msg.id ? WAAS.maskIds(String(msg.id._serialized || msg.id)) : null,
-      msgTieneStickerAudio: msg ? !!(msg.stickerAudio || (msg.attributes && msg.attributes.stickerAudio)) : null,
+      msgHasStickerAudio: msg ? !!(msg.stickerAudio || (msg.attributes && msg.attributes.stickerAudio)) : null,
       ack: msg ? msg.ack : null,
     };
-    log(resumen.ok ? "info" : "error", "envio:resultado", resumen);
-    if (!resumen.ok) throw new Error("WhatsApp no pudo enviar el sticker (" + resumen.resultado + ")");
+    log(summary.ok ? "info" : "error", "send:result", summary);
+    if (!summary.ok) throw new Error("WhatsApp could not send the sticker (" + summary.result + ")");
     return msg;
   };
 
@@ -269,11 +269,11 @@
     const t0 = Date.now();
     while (Date.now() - t0 < timeoutMs) {
       const a = msg.ack;
-      if (a >= ACK.SENT) { log("info", "envio:ack", { ack: a, ms: Date.now() - t0 }); return a; }
-      if (a < 0) throw new Error("El mensaje quedó en estado de error (ack " + a + ")");
+      if (a >= ACK.SENT) { log("info", "send:ack", { ack: a, ms: Date.now() - t0 }); return a; }
+      if (a < 0) throw new Error("The message entered an error state (ack " + a + ")");
       await new Promise((r) => setTimeout(r, 300));
     }
-    log("warn", "envio:ack-tiempo-agotado", { ack: msg.ack });
+    log("warn", "send:ack-timed-out", { ack: msg.ack });
     return msg.ack;
   };
 
@@ -286,35 +286,35 @@
     try {
       const MC = ns("WAWebMsgCollection").MsgCollection;
       model = MC.get(msg.id) || msg;
-    } catch (e) { /* usar msg */ }
+    } catch (e) { /* use msg */ }
     const close = MM.closeModalManager || (() => MM.ModalManager.close());
     MM.ModalManager.open(
       React.createElement(FL.ForwardMessageFlowLoadable, {
         msgs: [SU.unproxy(model)],
         onClose: close,
-        onForward: (msgs) => log("info", "reenvio:hecho", { mensajes: msgs ? msgs.length : null }),
+        onForward: (msgs) => log("info", "forward:done", { messages: msgs ? msgs.length : null }),
       }),
       { transition: "modal-flow" }
     );
-    log("info", "reenvio:dialogo-abierto", null);
+    log("info", "forward:dialog-opened", null);
   };
 
-  // Flujo completo: subir audio, enviar al chat de destino y (opcional) abrir Reenviar.
+  // Complete flow: upload audio, send to the destination chat, and (optionally) open Forward.
   W.publish = async function ({ webp, ogg, info }, { destino = "propio", abrirReenviar = true, onProgress } = {}) {
     const prog = onProgress || (() => {});
     W.hookWALogger();
-    if (!W.forceSoundStickers()) log("warn", "publicar:gating", "No se pudo activar la opción de stickers con sonido; el audio podría descartarse");
-    prog("Buscando chat…");
+    if (!W.forceSoundStickers()) log("warn", "publish:gating", "Could not enable the sound stickers option; the audio may be discarded");
+    prog("Finding chat…");
     const chat = destino === "abierto" ? W.getActiveChat() : await W.getSelfChat();
-    if (!chat) throw new Error(destino === "abierto" ? "Abre primero un chat" : "No se encontró tu chat propio");
-    prog("Subiendo audio…");
+    if (!chat) throw new Error(destino === "abierto" ? "Open a chat first" : "Could not find your own chat");
+    prog("Uploading audio…");
     const stickerAudio = await W.uploadAudio(ogg, info.segundosAudio, chat);
-    prog("Enviando sticker…");
+    prog("Sending sticker…");
     const msg = await W.sendSticker(chat, webp, info, stickerAudio);
     if (abrirReenviar) {
-      prog("Esperando confirmación del servidor…");
+      prog("Waiting for server confirmation…");
       await W.waitForAck(msg);
-      prog("Abriendo Reenviar…");
+      prog("Opening Forward…");
       await W.openForward(msg);
     }
     return { chat, msg };

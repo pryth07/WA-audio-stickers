@@ -1,30 +1,30 @@
-// Conversión en el navegador: video, GIF o imagen + audio -> sticker WebP + audio Ogg/Opus (formato de WhatsApp).
-// No depende de WhatsApp; usa <video>, ImageDecoder (GIF), canvas (WebP), WebAudio y WebCodecs.
+// Browser-side conversion: video, GIF, or image + audio -> WebP sticker + Ogg/Opus audio (WhatsApp format).
+// Does not depend on WhatsApp; uses <video>, ImageDecoder (GIF), canvas (WebP), WebAudio, and WebCodecs.
 (() => {
   const WAAS = (window.WAAS = window.WAAS || {});
   const log = (lvl, ev, data) => (WAAS.log ? WAAS.log(lvl, ev, data) : console.log(ev, data));
 
-  const SIDE = 512;                    // lado máximo (WhatsApp usa 512; más grande no se ve mejor y pesa 4 veces más)
-  const MAX_STICKER_BYTES = 1_000_000; // el servidor de WhatsApp rechaza stickers más pesados (HTTP 413)
-  const SAFE_BYTES = 900_000;          // margen para la estimación (verde = estimado ≤ 900 KB)
-  const MAX_AUDIO_BYTES = 1_000_000;   // límite de WhatsApp Web para el audio del sticker
+  const SIDE = 512;                    // maximum side (WhatsApp uses 512; larger is harder to notice and weighs four times as much)
+  const MAX_STICKER_BYTES = 1_000_000; // the WhatsApp server rejects heavier stickers (HTTP 413)
+  const SAFE_BYTES = 900_000;          // estimate margin (green = estimated ≤ 900 KB)
+  const MAX_AUDIO_BYTES = 1_000_000;   // WhatsApp Web limit for sticker audio
   const SAMPLE_RATE = 48000;
-  const CAPTURE_MEM_BYTES = 320e6;     // memoria máxima para los cuadros capturados (10 s a 30 fps caben a 512 px)
+  const CAPTURE_MEM_BYTES = 320e6;     // maximum memory for captured frames (10 s at 30 fps fits at 512 px)
   const SIDES = [512, 448, 384, 320, 256, 224, 192, 160, 128, 96, 64];
   const FPS_LIST = [30, 25, 20, 15, 12, 10, 8, 6, 5];
   const Q_MIN = 0.15;
-  // Calidad WebP por lado: con menos píxeles conviene comprimir menos.
+  // WebP quality by side: fewer pixels allow less compression.
   const Q_BY_SIDE = { 512: 0.75, 448: 0.7, 384: 0.65, 320: 0.6, 256: 0.55, 224: 0.55, 192: 0.5, 160: 0.5, 128: 0.45, 96: 0.45, 64: 0.4 };
 
-  // Preferencia para la opción automática: la fluidez pesa más que la resolución (en pantalla un
-  // sticker es pequeño), pero sin bajar de ~160 px salvo que no quede otra.
-  // Más de 20 fps casi no suma (solo desempata); bajar de 192 px penaliza.
+  // Automatic-option preference: fluidity matters more than resolution (on screen, a
+  // sticker is small), but do not go below ~160 px unless necessary.
+  // More than 20 fps adds almost nothing (only breaks ties); dropping below 192 px is penalized.
   const FPS_SCORE = { 30: 101, 25: 100.5, 20: 100, 15: 80, 12: 55, 10: 40, 8: 25, 6: 12, 5: 5 };
   function score(side, fps) {
     return (FPS_SCORE[fps] || 0) + (40 * side) / 512 - (side < 192 ? (192 - side) / 3 : 0);
   }
 
-  // fps de captura según la duración: lo que puede llegar a caber en 1 MB.
+  // capture fps based on duration: what might fit within 1 MB.
   function captureFpsFor(dur) {
     return dur <= 10 ? 30 : dur <= 20 ? 25 : dur <= 40 ? 20 : dur <= 80 ? 15 : 12;
   }
@@ -33,7 +33,7 @@
   const te = new TextEncoder();
 
   function checkAbort(signal) {
-    if (signal && signal.aborted) throw new DOMException("Cancelado por el usuario", "AbortError");
+    if (signal && signal.aborted) throw new DOMException("Cancelled by the user", "AbortError");
   }
 
   // ---------------------------------------------------------------- video
@@ -44,17 +44,17 @@
       v.playsInline = true;
       v.preload = "auto";
       const url = URL.createObjectURL(file);
-      const timer = setTimeout(() => reject(new Error("Tiempo agotado cargando el video")), 30000);
+      const timer = setTimeout(() => reject(new Error("Timed out loading the video")), 30000);
       v.onloadeddata = async () => {
         clearTimeout(timer);
-        // Algunos videos recortados conservan marcas de tiempo que no empiezan en 0
-        // (p. ej. empiezan en 130 s). Chrome se posiciona en el primer cuadro: ese es el desfase.
+        // Some trimmed videos preserve timestamps that do not start at 0
+        // (for example, they start at 130 s). Chrome seeks to the first frame: this is the offset.
         v._waasOffset = Number.isFinite(v.currentTime) ? v.currentTime : 0;
         if (v.readyState < 4) {
           await new Promise((r) => { const t = setTimeout(r, 5000); v.addEventListener("canplaythrough", () => { clearTimeout(t); r(); }, { once: true }); });
         }
-        // Chrome solo corrige la duración cuando llega al final del archivo: se salta al final
-        // mientras la duración siga creciendo, y luego se vuelve al inicio.
+        // Chrome only corrects duration when it reaches the end of the file: it seeks to the end
+        // while the duration keeps growing, and then returns to the start.
         const seekWait = (t) => new Promise((r) => {
           const to = setTimeout(r, 3000);
           v.addEventListener("seeked", () => { clearTimeout(to); r(); }, { once: true });
@@ -74,7 +74,7 @@
       v.onerror = () => {
         clearTimeout(timer);
         const e = v.error;
-        reject(new Error("El navegador no pudo leer el video" + (e ? ` (código ${e.code}: ${e.message || "formato no soportado"})` : "")));
+        reject(new Error("The browser could not read the video" + (e ? ` (code ${e.code}: ${e.message || "unsupported format"})` : "")));
       };
       v.src = url;
       v._waasUrl = url;
@@ -84,14 +84,14 @@
   function seek(v, t) {
     return new Promise((resolve, reject) => {
       if (Math.abs(v.currentTime - t) < 0.0005 && v.readyState >= 2) return resolve();
-      const timer = setTimeout(() => { v.removeEventListener("seeked", done); reject(new Error(`Tiempo agotado buscando el segundo ${t.toFixed(2)}`)); }, 8000);
+      const timer = setTimeout(() => { v.removeEventListener("seeked", done); reject(new Error(`Timed out seeking to second ${t.toFixed(2)}`)); }, 8000);
       function done() { clearTimeout(timer); resolve(); }
       v.addEventListener("seeked", done, { once: true });
       v.currentTime = t;
     });
   }
 
-  // Dimensiones de cualquier fuente dibujable: <video>, VideoFrame (GIF) o ImageBitmap (imagen).
+  // Dimensions of any drawable source: <video>, VideoFrame (GIF), or ImageBitmap (image).
   const srcW = (s) => s.videoWidth || s.displayWidth || s.width;
   const srcH = (s) => s.videoHeight || s.displayHeight || s.height;
 
@@ -127,21 +127,21 @@
     };
   }
 
-  // Captura reproduciendo el video y tomando cada cuadro mostrado (requestVideoFrameCallback).
-  // Es mucho más rápida que saltar cuadro por cuadro en videos largos.
+  // Capture by playing the video and sampling each displayed frame (requestVideoFrameCallback).
+  // It is much faster than seeking frame by frame in long videos.
   function captureByPlayback(v, t0, dur, fps, side, mode, onProgress, signal) {
     return new Promise((resolve, reject) => {
-      if (typeof v.requestVideoFrameCallback !== "function") return reject(new Error("sin requestVideoFrameCallback"));
+      if (typeof v.requestVideoFrameCallback !== "function") return reject(new Error("missing requestVideoFrameCallback"));
       const n = Math.max(1, Math.round(dur * fps));
       const T = Array.from({ length: n }, (_, k) => t0 + (k + 0.5) / fps);
       const tEnd = t0 + dur;
       const slots = new Array(n);
       const snap = makeSnapper(side, mode);
       let next = 0, last = null, pendingFirst = 0, done = false, presented = 0;
-      // El elemento se adjunta al documento (casi invisible) para que Chrome componga sus cuadros.
+      // The element is attached to the document (almost invisible) so Chrome composites its frames.
       v.style.cssText = "position:fixed;right:0;bottom:0;width:4px;height:4px;opacity:0.01;pointer-events:none;z-index:-1";
       document.body.appendChild(v);
-      let watchdog = setTimeout(() => finish(new Error("La reproducción no entregó cuadros")), 4000);
+      let watchdog = setTimeout(() => finish(new Error("Playback did not deliver frames")), 4000);
       const finish = (err) => {
         if (done) return;
         done = true;
@@ -158,19 +158,19 @@
       };
       const cb = (now, meta) => {
         if (done) return;
-        if (signal && signal.aborted) return finish(new DOMException("Cancelado por el usuario", "AbortError"));
+        if (signal && signal.aborted) return finish(new DOMException("Cancelled by the user", "AbortError"));
         clearTimeout(watchdog);
-        watchdog = setTimeout(() => finish(new Error("La reproducción se detuvo")), 4000);
+        watchdog = setTimeout(() => finish(new Error("Playback stopped")), 4000);
         presented++;
         const mt = meta.mediaTime;
-        // Los puntos de muestreo anteriores a este cuadro pertenecen al cuadro previo.
+        // Sampling points before this frame belong to the previous frame.
         while (next < n && T[next] < mt - 1e-4) {
           if (last) { slots[next++] = last; last.used = true; } else { pendingFirst++; next++; }
         }
         if (last && !last.used) last.bmpPromise.then((b) => b.close());
         last = snap(v);
         if (pendingFirst) { for (let i = 0; i < pendingFirst; i++) slots[i] = last; last.used = true; pendingFirst = 0; }
-        if (onProgress && presented % 10 === 0) onProgress(`Leyendo cuadros ${next}/${n}`, next / n);
+        if (onProgress && presented % 10 === 0) onProgress(`Reading frames ${next}/${n}`, next / n);
         if (next >= n || mt >= tEnd || v.ended) return finish();
         v.requestVideoFrameCallback(cb);
       };
@@ -183,7 +183,7 @@
     });
   }
 
-  // Captura saltando cuadro por cuadro (respaldo, más lenta pero no depende de la reproducción).
+  // Capture by seeking frame by frame (fallback, slower but does not depend on playback).
   async function captureBySeeking(v, t0, dur, fps, side, mode, onProgress, signal) {
     const n = Math.max(1, Math.round(dur * fps));
     const snap = makeSnapper(side, mode);
@@ -191,24 +191,24 @@
     const slots = [];
     for (let i = 0; i < n; i++) {
       checkAbort(signal);
-      // Se toma el cuadro en la mitad de cada intervalo: si el salto cae justo en el borde entre
-      // dos cuadros, el navegador a veces devuelve el anterior y se pierden cuadros.
+      // The frame is sampled at the midpoint of each interval: if the seek lands exactly at a boundary between
+      // two frames, the browser may return the previous frame and lose frames.
       await seek(v, Math.min(t0 + (i + 0.5) / fps, maxT));
       const s = snap(v);
       s.used = true;
       slots.push(s);
-      if (onProgress && (i % 5 === 0 || i === n - 1)) onProgress(`Leyendo cuadros ${i + 1}/${n}`, (i + 1) / n);
+      if (onProgress && (i % 5 === 0 || i === n - 1)) onProgress(`Reading frames ${i + 1}/${n}`, (i + 1) / n);
     }
     return { slots, presented: n };
   }
 
-  // Por defecto se salta cuadro por cuadro: es más lento pero exacto (cada instante recibe su cuadro).
-  // La reproducción queda como respaldo si un salto se atasca.
+  // By default, frames are sought one by one: it is slower but exact (each instant gets its frame).
+  // Playback remains as a fallback if seeking stalls.
   async function captureFrames(file, start, dur, fps, side, mode, onProgress, signal, method = "saltos") {
     const t0 = performance.now();
     let v = await loadVideo(file);
     try {
-      if (!v.videoWidth || !v.videoHeight) throw new Error("El video no tiene imagen (¿es solo audio?)");
+      if (!v.videoWidth || !v.videoHeight) throw new Error("The video has no picture (is it audio-only?)");
       const offset = v._waasOffset || 0;
       const methods = method === "reproduccion" ? ["reproduccion", "saltos"] : ["saltos", "reproduccion"];
       let res, metodo;
@@ -221,12 +221,12 @@
           break;
         } catch (e) {
           if ((e && e.name === "AbortError") || i === methods.length - 1) throw e;
-          log("info", "video:captura-respaldo", { fallo: metodo, motivo: String(e && e.message || e) });
+          log("info", "video:captura-fallback", { fallo: metodo, motivo: String(e && e.message || e) });
           URL.revokeObjectURL(v._waasUrl);
           v = await loadVideo(file);
         }
       }
-      // Resolver los bitmaps y deduplicar referencias.
+      // Resolve bitmaps and deduplicate references.
       const frames = [];
       const cache = new Map();
       for (const s of res.slots) {
@@ -236,7 +236,7 @@
       let unique = 0;
       for (let i = 0; i < frames.length; i++) if (i === 0 || !sameBytes(frames[i].fp, frames[i - 1].fp)) unique++;
       log("info", "video:cuadros", { metodo, cuadros: frames.length, distintos: unique, mostrados: res.presented, fpsCaptura: fps, ladoCaptura: side, ms: Math.round(performance.now() - t0), ancho: v.videoWidth, alto: v.videoHeight, duracionVideo: v.duration, desfase: offset });
-      if (offset > 0) log("info", "video:desfase", `El video empieza en ${offset.toFixed(3)} s; se compensó`);
+      if (offset > 0) log("info", "video:desfase", `The video starts at ${offset.toFixed(3)} s; offset corrected`);
       return frames;
     } finally {
       URL.revokeObjectURL(v._waasUrl);
@@ -245,9 +245,9 @@
     }
   }
 
-  // ---------------------------------------------------------------- GIF e imágenes
-  // GIF, WebP animado y APNG se decodifican con ImageDecoder (WebCodecs): <video> no los abre.
-  const animCache = new WeakMap(); // File -> { durs (ms por cuadro), width, height }
+  // ---------------------------------------------------------------- GIF and images
+  // Animated GIF, WebP, and APNG are decoded with ImageDecoder (WebCodecs): <video> does not open them.
+  const animCache = new WeakMap(); // File -> { durs (ms per frame), width, height }
 
   function isAnimationFile(file) {
     return /^image\/(gif|webp|png|apng)$/i.test(file.type || "") || /\.(gif|webp|png|apng)$/i.test(file.name || "");
@@ -260,17 +260,17 @@
   }
 
   async function openDecoder(file) {
-    if (typeof ImageDecoder === "undefined") throw new Error("Este navegador no puede leer GIF animados (falta ImageDecoder). Usa Chrome o Edge actualizados.");
+    if (typeof ImageDecoder === "undefined") throw new Error("This browser cannot read animated GIFs (ImageDecoder is missing). Use an updated Chrome or Edge.");
     const type = imageType(file);
-    if (!(await ImageDecoder.isTypeSupported(type))) throw new Error("El navegador no puede leer imágenes " + type);
+    if (!(await ImageDecoder.isTypeSupported(type))) throw new Error("The browser cannot read images " + type);
     const dec = new ImageDecoder({ data: await file.arrayBuffer(), type });
     await dec.completed;
     await dec.tracks.ready;
     return dec;
   }
 
-  // Duración de cada cuadro. Los navegadores muestran a 100 ms los cuadros de GIF que dicen durar
-  // 10 ms o menos (muchos GIF viejos dicen 0); aquí se hace lo mismo para que se vea igual.
+  // Frame duration. Browsers display GIF frames reported to last
+  // 10 ms or less (many old GIFs report 0); the same rule is used here so playback looks identical.
   async function probeAnimation(file) {
     if (animCache.has(file)) return animCache.get(file);
     const dec = await openDecoder(file);
@@ -294,7 +294,7 @@
     }
   }
 
-  // Captura un GIF a fps fijo durante dur segundos (si dur supera al GIF, este se repite).
+  // Capture a GIF at a fixed fps for dur seconds (if dur exceeds the GIF, it repeats).
   async function captureAnimation(file, dur, fps, side, mode, onProgress, signal) {
     const t0 = performance.now();
     const info = await probeAnimation(file);
@@ -321,7 +321,7 @@
         const s = snap(image);
         image.close();
         byIndex.set(needed[j], { bmp: await s.bmpPromise, fp: s.fp });
-        if (onProgress && (j % 5 === 0 || j === needed.length - 1)) onProgress(`Leyendo cuadros del GIF ${j + 1}/${needed.length}`, (j + 1) / needed.length);
+        if (onProgress && (j % 5 === 0 || j === needed.length - 1)) onProgress(`Reading GIF frames ${j + 1}/${needed.length}`, (j + 1) / needed.length);
       }
     } finally {
       dec.close();
@@ -331,14 +331,14 @@
     return frames;
   }
 
-  // Imagen fija (JPG, PNG, WebP…). En un GIF se toma el primer cuadro.
+  // Still image (JPG, PNG, WebP…). For a GIF, the first frame is used.
   async function probeImage(file) {
     let bmp;
-    try { bmp = await createImageBitmap(file); } catch (e) { throw new Error("El navegador no pudo leer la imagen (" + (e && e.message ? e.message : e) + ")"); }
+    try { bmp = await createImageBitmap(file); } catch (e) { throw new Error("The browser could not read the image (" + (e && e.message ? e.message : e) + ")"); }
     const out = { width: bmp.width, height: bmp.height, animated: false };
     bmp.close();
     if (isAnimationFile(file) && typeof ImageDecoder !== "undefined") {
-      try { out.animated = (await probeAnimation(file)).animated; } catch (e) { /* se usa como imagen fija */ }
+      try { out.animated = (await probeAnimation(file)).animated; } catch (e) { /* use as a still image */ }
     }
     return out;
   }
@@ -353,8 +353,8 @@
     }
   }
 
-  // Línea de tiempo del sticker: los cuadros capturados (que cubren capDur) se reparten en dur
-  // segundos. Si dur es mayor, la animación se repite ("repetir") o se queda en su último cuadro.
+  // Sticker timeline: captured frames (covering capDur) are distributed across dur
+  // seconds. If dur is longer, the animation repeats ("repeat") or stays on its last frame.
   function fitTimeline(captured, capDur, dur, fps, fit) {
     const n = Math.max(1, Math.round(dur * fps));
     if (n === captured.length) return captured;
@@ -371,7 +371,7 @@
   function readChunks(bytes) {
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const tag = (o) => String.fromCharCode(bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]);
-    if (tag(0) !== "RIFF" || tag(8) !== "WEBP") throw new Error("El canvas no devolvió un WebP válido");
+    if (tag(0) !== "RIFF" || tag(8) !== "WEBP") throw new Error("The canvas did not return a valid WebP");
     const chunks = [];
     let i = 12;
     while (i + 8 <= bytes.length) {
@@ -402,15 +402,15 @@
 
   function u24(arr, off, v) { arr[off] = v & 255; arr[off + 1] = (v >> 8) & 255; arr[off + 2] = (v >> 16) & 255; }
 
-  // Codifica un cuadro como WebP estático y devuelve los sub-chunks de imagen (ALPH + VP8 / VP8L).
+  // Encode a frame as a static WebP and return the image sub-chunks (ALPH + VP8 / VP8L).
   async function encodeStaticFrame(bitmap, quality, canvas, ctx) {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     const blob = await canvas.convertToBlob({ type: "image/webp", quality });
-    if (blob.type !== "image/webp") throw new Error("Este navegador no puede generar WebP (devolvió " + blob.type + "). Usa Chrome o Edge.");
+    if (blob.type !== "image/webp") throw new Error("This browser cannot generate WebP (returned " + blob.type + "). Use Chrome or Edge.");
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const parts = readChunks(bytes).filter((c) => c.fourcc === "ALPH" || c.fourcc === "VP8 " || c.fourcc === "VP8L");
-    if (!parts.some((c) => c.fourcc === "VP8 " || c.fourcc === "VP8L")) throw new Error("WebP sin datos de imagen");
+    if (!parts.some((c) => c.fourcc === "VP8 " || c.fourcc === "VP8L")) throw new Error("WebP has no image data");
     const payload = concat(parts.map((c) => chunk(c.fourcc, c.data)));
     const hasAlpha = parts.some((c) => c.fourcc === "ALPH" || c.fourcc === "VP8L");
     return { payload, hasAlpha };
@@ -420,17 +420,17 @@
     // frames: [{payload, hasAlpha, durationMs}]
     const anyAlpha = frames.some((f) => f.hasAlpha);
     const vp8x = new Uint8Array(10);
-    vp8x[0] = 0x02 | (anyAlpha ? 0x10 : 0) | (exif ? 0x08 : 0); // animación, alfa, EXIF
+    vp8x[0] = 0x02 | (anyAlpha ? 0x10 : 0) | (exif ? 0x08 : 0); // animation, alpha, EXIF
     u24(vp8x, 4, side - 1);
     u24(vp8x, 7, side - 1);
-    const anim = new Uint8Array(6); // color de fondo 0 (transparente), bucle infinito
+    const anim = new Uint8Array(6); // background color 0 (transparent), infinite loop
     const parts = [chunk("VP8X", vp8x), chunk("ANIM", anim)];
     for (const f of frames) {
       const hdr = new Uint8Array(16);
       u24(hdr, 0, 0); u24(hdr, 3, 0);
       u24(hdr, 6, side - 1); u24(hdr, 9, side - 1);
       u24(hdr, 12, Math.max(1, Math.min(0xffffff, f.durationMs)));
-      hdr[15] = 0x02; // sin mezcla (cada cuadro reemplaza al anterior), sin descarte
+      hdr[15] = 0x02; // no blending (each frame replaces the previous one), no disposal
       parts.push(chunk("ANMF", concat([hdr, f.payload])));
     }
     if (exif) parts.push(chunk("EXIF", exif));
@@ -442,7 +442,7 @@
     return concat([riff, body]);
   }
 
-  // WebP fijo (un solo cuadro, sin animación) con los metadatos de WhatsApp.
+  // Fixed WebP (one frame, no animation) with WhatsApp metadata.
   function buildStillWebp(frame, exif, side = SIDE) {
     const vp8x = new Uint8Array(10);
     vp8x[0] = (frame.hasAlpha ? 0x10 : 0) | (exif ? 0x08 : 0);
@@ -457,7 +457,7 @@
   }
 
   function exifWhatsApp(meta) {
-    // Bloque TIFF big-endian con un único tag 0x5741 ("WA") que contiene el JSON (igual que WhatsApp).
+    // Big-endian TIFF block with a single tag 0x5741 ("WA") containing the JSON (the same format as WhatsApp).
     const js = te.encode(JSON.stringify(meta));
     const out = new Uint8Array(26 + js.length);
     const dv = new DataView(out.buffer);
@@ -479,7 +479,7 @@
     return true;
   }
 
-  // Elige qué cuadros capturados usar para un fps y cuánto dura cada uno.
+  // Choose which captured frames to use for a given fps and how long each lasts.
   function plan(nCaptured, dur, fps, captureFps) {
     const totalMs = Math.round(dur * 1000);
     const count = Math.max(1, Math.round(dur * fps));
@@ -493,8 +493,8 @@
     return out;
   }
 
-  // Codifica el sticker para un lado y fps dados. Empieza con la calidad del lado y la baja
-  // solo si hace falta para no pasar de 1 MB.
+  // Encode the sticker for a given side and fps. Start with the side-specific quality and reduce it
+  // only if needed to stay below 1 MB.
   async function encodeWebp(an, side, fps, exifMeta, { onProgress, signal, syncMs = 0, still = false }) {
     const { frames, dur, captureFps } = an;
     const canvas = new OffscreenCanvas(side, side);
@@ -508,7 +508,7 @@
     let best = null;
     for (let i = 0; i < qList.length; i++) {
       const q = qList[i];
-      // Con la muestra del análisis se salta directo a una calidad que probablemente quepa.
+      // The analysis sample allows a direct jump to a quality that should fit.
       if (best && an.sampleBytes && i < qList.length - 1) {
         const ratio = sampleAvg(an, side, q) / sampleAvg(an, side, best.q);
         if (ratio > 0 && best.bytes.length * ratio > MAX_STICKER_BYTES * 0.98) { attempts.push({ q, saltado: true, previsto: Math.round(best.bytes.length * ratio) }); continue; }
@@ -520,16 +520,16 @@
         checkAbort(signal);
         const f = frames[p[k].idx];
         const prev = out[out.length - 1];
-        // Cuadro repetido (mismo criterio que la estimación): se alarga el anterior y no se codifica.
+        // Repeated frame (same rule as the estimate): extend the previous frame and do not encode it.
         if (prev && prevF && (f === prevF || sameBytes(f.fp, prevF.fp))) { prev.durationMs += p[k].durationMs; continue; }
         let enc = cache.get(f);
         if (!enc) { enc = await encodeStaticFrame(f.bmp, q, canvas, ctx); cache.set(f, enc); }
         prevF = f;
         if (prev && sameBytes(prev.payload, enc.payload)) prev.durationMs += p[k].durationMs;
         else out.push({ payload: enc.payload, hasAlpha: enc.hasAlpha, durationMs: p[k].durationMs });
-        if (onProgress && k % 10 === 0) onProgress(`Codificando (${side} px, ${fps} fps, calidad ${Math.round(q * 100)}) ${k + 1}/${p.length}`, (k + 1) / p.length);
+        if (onProgress && k % 10 === 0) onProgress(`Encoding (${side} px, ${fps} fps, quality ${Math.round(q * 100)}) ${k + 1}/${p.length}`, (k + 1) / p.length);
       }
-      // Compensación de desfase: el primer cuadro se muestra syncMs más, para que la imagen espere al audio.
+      // Offset compensation: show the first frame for syncMs longer, so the image waits for the audio.
       if (syncMs > 0 && !still) out[0] = { ...out[0], durationMs: out[0].durationMs + syncMs };
       const bytes = still ? buildStillWebp(out[0], exifWhatsApp(exifMeta), side) : buildAnimatedWebp(out, exifWhatsApp(exifMeta), side);
       attempts.push({ q, bytes: bytes.length, cuadros: out.length });
@@ -538,7 +538,7 @@
     }
     log("info", "webp:intentos", { side, fps, intentos: attempts });
     if (!best || best.bytes.length > MAX_STICKER_BYTES) {
-      throw new Error(`No cabe en 1 MB ni con la calidad mínima (${Math.round(best.bytes.length / 1000)} KB). Elige menos fps o menos resolución.`);
+      throw new Error(`It does not fit within 1 MB even at minimum quality (${Math.round(best.bytes.length / 1000)} KB). Choose fewer fps or lower resolution.`);
     }
     return best;
   }
@@ -547,7 +547,7 @@
     const m = an.sampleBytes && an.sampleBytes[side];
     if (!m) return 0;
     if (m[q] != null) return m[q];
-    // Interpolación lineal entre las calidades medidas.
+    // Linear interpolation between measured quality levels.
     const qs = Object.keys(m).map(Number).sort((x, y) => x - y);
     if (q <= qs[0]) return m[qs[0]];
     if (q >= qs[qs.length - 1]) return m[qs[qs.length - 1]];
@@ -559,7 +559,7 @@
   }
 
   // ---------------------------------------------------------------- audio
-  // El audio decodificado se guarda por archivo: la forma de onda y la creación no lo decodifican dos veces.
+  // Decoded audio is cached per file: waveform analysis and creation do not decode it twice.
   const audioCache = new WeakMap();
   function decodeAudioFile(file) {
     if (!audioCache.has(file)) {
@@ -569,7 +569,7 @@
           const dctx = new OfflineAudioContext(1, SAMPLE_RATE, SAMPLE_RATE);
           return await dctx.decodeAudioData(buf);
         } catch (e) {
-          const err = new Error("No se pudo leer el audio. ¿El archivo tiene sonido? (" + (e && e.message ? e.message : e) + ")");
+          const err = new Error("Could not read the audio. Does the file contain sound? (" + (e && e.message ? e.message : e) + ")");
           err.cause = e;
           throw err;
         }
@@ -580,7 +580,7 @@
     return audioCache.get(file);
   }
 
-  // Duración y forma de onda (picos por tramo) de un archivo de audio o de video.
+  // Duration and waveform (peaks by segment) of an audio or video file.
   async function probeAudio(file, buckets = 1200) {
     const d = await decodeAudioFile(file);
     const chans = Array.from({ length: d.numberOfChannels }, (_, c) => d.getChannelData(c));
@@ -599,7 +599,7 @@
 
   async function extractAudio(file, start, dur, fadeMs = 0) {
     const decoded = await decodeAudioFile(file);
-    if (decoded.duration < start + 0.05) throw new Error(`El audio dura ${decoded.duration.toFixed(2)} s y el tramo empieza en ${start.toFixed(2)} s`);
+    if (decoded.duration < start + 0.05) throw new Error(`The audio lasts ${decoded.duration.toFixed(2)} s and the segment starts at ${start.toFixed(2)} s`);
     const len = Math.max(1, Math.round(dur * SAMPLE_RATE));
     const octx = new OfflineAudioContext(1, len, SAMPLE_RATE);
     const src = octx.createBufferSource();
@@ -608,7 +608,7 @@
     src.start(0, start, dur);
     const rendered = await octx.startRendering();
     const pcm = rendered.getChannelData(0);
-    // Fundido muy corto en los bordes: un corte a mitad de una onda suena como un "clic".
+    // Very short fades at the edges: cutting midway through a waveform sounds like "clic".
     if (fadeMs > 0) {
       const f = Math.min(Math.floor(pcm.length / 2), Math.round((fadeMs / 1000) * SAMPLE_RATE));
       for (let i = 0; i < f; i++) { const g = i / f; pcm[i] *= g; pcm[pcm.length - 1 - i] *= g; }
@@ -617,12 +617,12 @@
     for (let i = 0; i < pcm.length; i++) { const a = Math.abs(pcm[i]); if (a > peak) peak = a; sumsq += pcm[i] * pcm[i]; }
     const rms = Math.sqrt(sumsq / pcm.length);
     log("info", "audio:pcm", { canalesOriginales: decoded.numberOfChannels, rateOriginal: decoded.sampleRate, duracionAudio: decoded.duration, muestras: pcm.length, pico: +peak.toFixed(4), rms: +rms.toFixed(4) });
-    if (peak < 0.0005) log("warn", "audio:silencio", "El tramo elegido parece no tener sonido");
+    if (peak < 0.0005) log("warn", "audio:silencio", "The selected segment appears to contain no sound");
     return pcm;
   }
 
   async function encodeOpus(pcm, bitrate = 32000) {
-    if (typeof AudioEncoder === "undefined") throw new Error("Este navegador no tiene WebCodecs (AudioEncoder). Usa Chrome o Edge actualizados.");
+    if (typeof AudioEncoder === "undefined") throw new Error("This browser does not have WebCodecs (AudioEncoder). Use an updated Chrome or Edge.");
     const base = { codec: "opus", sampleRate: SAMPLE_RATE, numberOfChannels: 1, bitrate };
     const candidates = [
       { ...base, bitrateMode: "variable", opus: { frameDuration: 20000, complexity: 10, application: "voip", signal: "voice" } },
@@ -631,9 +631,9 @@
     ];
     let config = null;
     for (const c of candidates) {
-      try { if ((await AudioEncoder.isConfigSupported(c)).supported) { config = c; break; } } catch (e) { /* probar siguiente */ }
+      try { if ((await AudioEncoder.isConfigSupported(c)).supported) { config = c; break; } } catch (e) { /* try next */ }
     }
-    if (!config) throw new Error("El navegador no puede codificar Opus con WebCodecs");
+    if (!config) throw new Error("The browser cannot encode Opus with WebCodecs");
     const packets = [];
     let description = null;
     let encError = null;
@@ -690,7 +690,7 @@
       while (len >= 255) { lacing.push(255); len -= 255; }
       lacing.push(len);
     }
-    if (lacing.length > 255) throw new Error("Página Ogg con demasiados segmentos");
+    if (lacing.length > 255) throw new Error("Ogg page has too many segments");
     const dataLen = packetList.reduce((a, p) => a + p.length, 0);
     const page = new Uint8Array(27 + lacing.length + dataLen);
     const dv = new DataView(page.buffer);
@@ -722,7 +722,7 @@
     tags.set(vendor, 12);
     const pages = [oggPage(0x02, 0, serial, 0, [head]), oggPage(0x00, 0, serial, 1, [tags])];
     const finalGranule = preSkip + totalSamples;
-    const PER_PAGE = 50; // ~1 s por página con cuadros de 20 ms
+    const PER_PAGE = 50; // ~1 s per page with 20 ms frames
     let seq = 2;
     for (let i = 0; i < packets.length; i += PER_PAGE) {
       const group = packets.slice(i, i + PER_PAGE);
@@ -750,9 +750,9 @@
     }
   }
 
-  // ---------------------------------------------------------------- metadatos del sticker
-  // WhatsApp muestra el nombre del paquete y el autor bajo el sticker. Los stickers con el mismo
-  // paquete y autor comparten identificador (se calcula a partir de ambos) para agruparse.
+  // ---------------------------------------------------------------- sticker metadata
+  // WhatsApp displays the pack name and publisher below the sticker. Stickers with the same
+  // pack and publisher share an identifier (calculated from both) so they can be grouped.
   async function packIdFor(packName, publisher) {
     if (!packName && !publisher) return crypto.randomUUID();
     const h = new Uint8Array(await crypto.subtle.digest("SHA-256", te.encode("stickers-con-sonido|" + packName + "|" + publisher)));
@@ -769,7 +769,7 @@
     meta["sound-sha256"] = soundSha;
     return meta;
   }
-  // Cambia los metadatos (EXIF) de un sticker ya creado sin volver a codificarlo.
+  // Change the metadata (EXIF) of an existing sticker without re-encoding it.
   async function retagWebp(blob, { packName, publisher, soundSha }) {
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const chunks = readChunks(bytes).filter((c) => c.fourcc !== "EXIF");
@@ -783,37 +783,37 @@
     return new Blob([concat([riff, body])], { type: "image/webp" });
   }
 
-  // ---------------------------------------------------------------- API pública
-  // Paso 1: captura el tramo una sola vez y estima cuánto pesaría cada combinación de
-  // resolución y fps. Los cuadros quedan en memoria para crear el sticker sin recapturar.
+  // ---------------------------------------------------------------- Public API
+  // Step 1: capture the segment once y estimate the size of each combination of
+  // resolution and fps. Frames remain in memory to create the sticker without recapturing.
   //
-  // Fuentes:
-  // - visual: { kind: "video" | "gif" | "image", file, start, dur }  (un GIF se usa completo: start 0)
-  // - audio:  { file, start, dur }  (puede ser otro archivo; por defecto, el mismo video y tramo)
-  // - fit, cuando la imagen y el audio duran distinto:
-  //   "repetir"       el sticker dura lo que el audio y la animación se repite;
-  //   "congelar"      el sticker dura lo que el audio y queda en el último cuadro;
-  //   "independiente" cada uno conserva su duración (WhatsApp no exige que coincidan).
-  // Si la animación es más larga que el audio, con "repetir"/"congelar" se corta al largo del audio.
-  // Una imagen fija siempre dura lo que el audio.
+  // Sources:
+  // - visual: { kind: "video" | "gif" | "image", file, start, dur }  (a GIF is used in full: start 0)
+  // - audio:  { file, start, dur }  (can be another file; defaults to the same video and segment)
+  // - fit, when the image and audio have different durations:
+  //   "repeat"        the sticker lasts as long as the audio and the animation repeats;
+  //   "freeze"        the sticker lasts as long as the audio and stays on the last frame;
+  //   "independent" each keeps its own duration (WhatsApp does not require them to match).
+  // If the animation is longer than the audio, "repeat"/"freeze" cuts it to the audio length.
+  // A still image always lasts as long as the audio.
   async function analyze({ file, start = 0, duration, mode = "ajustar", visual, audio, fit = "repetir", onProgress, signal }) {
     if (!visual) visual = { kind: "video", file, start, dur: duration };
     if (!audio) audio = { file: visual.file, start: visual.start, dur: visual.dur };
     const prog = onProgress || (() => {});
     const t0 = performance.now();
     const vDur = visual.kind === "image" ? audio.dur : visual.dur;
-    const dur = visual.kind === "image" || fit !== "independiente" ? audio.dur : vDur; // duración del sticker
-    const capDur = Math.min(vDur, dur);                                                // lo que se captura
+    const dur = visual.kind === "image" || fit !== "independiente" ? audio.dur : vDur; // sticker duration
+    const capDur = Math.min(vDur, dur);                                                // amount captured
     const base = { file: visual.file, start: visual.start || 0, visual, audio, fit, dur, vDur, mode };
 
     if (visual.kind === "image") {
-      // Un solo cuadro que dura todo el audio: no hay combinaciones de fps que elegir.
+      // One frame lasting the entire audio: there are no fps combinations to choose from.
       log("info", "analizar:parametros", { tipo: "imagen", archivo: visual.file.name, bytes: visual.file.size, duracionAudio: audio.dur, modo: mode });
-      prog("Leyendo la imagen…", 0.3);
+      prog("Reading image…", 0.3);
       const f = await captureImage(visual.file, SIDE, mode);
       const cells = SIDES.map((side) => ({ side, fps: 1, estado: "ok", score: side }));
       const an = { ...base, frames: [f], captureFps: 1, captureSide: SIDE, distinct: { 1: 1 }, cells, auto: cells[0], ms: Math.round(performance.now() - t0) };
-      prog("Imagen lista", 1);
+      prog("Image ready", 1);
       return an;
     }
 
@@ -831,7 +831,7 @@
     const frames = fitTimeline(captured, capDur, dur, captureFps, fit);
     const sides = SIDES.filter((x) => x <= captureSide);
     const fpsList = FPS_LIST.filter((x) => x <= captureFps);
-    // Cuadros distintos para cada fps (los repetidos se fusionan y casi no pesan).
+    // Distinct frames for each fps (repeated frames are merged and add almost no weight).
     const distinct = {};
     for (const f of fpsList) {
       const p = plan(frames.length, dur, f, captureFps);
@@ -842,8 +842,8 @@
       }
       distinct[f] = d;
     }
-    // Muestra: hasta 24 cuadros distintos repartidos por el tramo, con un desplazamiento
-    // irregular para no coincidir con contenidos que se repiten en ciclos (p. ej. cada segundo).
+    // Sample: up to 24 distinct frames distributed across the segment, with an offset
+    // irregular to avoid repeating content in cycles (for example, every second).
     const uniq = [];
     for (let i = 0; i < frames.length; i++) if (!i || (frames[i] !== frames[i - 1] && !sameBytes(frames[i].fp, frames[i - 1].fp))) uniq.push(frames[i]);
     const M = Math.min(24, uniq.length);
@@ -860,9 +860,9 @@
         for (const f of sample) { checkAbort(signal); sum += (await encodeStaticFrame(f.bmp, q, canvas, ctx)).payload.length; }
         sampleBytes[side][q] = sum / sample.length;
       }
-      prog("Calculando opciones…", 0.8 + (0.2 * ++done) / sides.length);
+      prog("Calculating options…", 0.8 + (0.2 * ++done) / sides.length);
     }
-    const overhead = 32; // cabecera ANMF + chunk
+    const overhead = 32; // ANMF header + chunk
     const cells = [];
     for (const side of SIDES) for (const fps of FPS_LIST) {
       if (!sampleBytes[side] || distinct[fps] == null) { cells.push({ side, fps, estado: "fuera" }); continue; }
@@ -880,7 +880,7 @@
       auto: auto && { side: auto.side, fps: auto.fps, est: auto.est, estado: auto.estado },
       caben: cells.filter((c) => c.estado === "ok").length, conMenosCalidad: cells.filter((c) => c.estado === "baja").length,
     });
-    prog("Opciones listas", 1);
+    prog("Options ready", 1);
     return an;
   }
 
@@ -890,37 +890,37 @@
     an.frames = null;
   }
 
-  // Paso 2: codifica el audio y el sticker con la combinación elegida.
+  // Step 2: encode the audio and sticker using the selected combination.
   async function create(an, { side, fps, syncMs = 0, still = false, audio = null, onProgress, signal, packName = "", publisher = "" }) {
-    if (!an || !an.frames) throw new Error("Primero calcula las opciones del tramo");
+    if (!an || !an.frames) throw new Error("Calculate the segment options first");
     syncMs = Math.max(0, Math.min(1000, Math.round(+syncMs || 0)));
     still = !!still && an.visual.kind === "image";
     const prog = onProgress || (() => {});
     const t0 = performance.now();
     const { dur } = an;
-    // El audio puede cambiar después del análisis sin recalcular: con "independiente" no afecta a los cuadros.
+    // The audio can change after analysis without recalculating: "independent" mode does not affect the frames.
     const A = audio || an.audio;
     if (an.visual.kind === "image" || an.fit !== "independiente") {
-      if (Math.abs(A.dur - an.audio.dur) > 0.002) throw new Error("La duración del audio cambió: vuelve a calcular las opciones");
+      if (Math.abs(A.dur - an.audio.dur) > 0.002) throw new Error("The audio duration changed: recalculate the options");
     }
     const cell = an.cells.find((c) => c.side === side && c.fps === fps);
     log("info", "crear:parametros", { side, fps, compensacionMs: syncMs, estatico: still, estimado: cell && cell.est, estado: cell && cell.estado });
 
-    // Audio: la tasa de bits baja en clips largos para no pasar de 1 MB (límite de WhatsApp).
+    // Audio: the bitrate decreases for long clips so the result stays below 1 MB (WhatsApp limit).
     const bitrate = Math.max(12000, Math.min(32000, Math.floor((0.9 * MAX_AUDIO_BYTES * 8) / A.dur)));
-    if ((bitrate / 8) * A.dur > 0.97 * MAX_AUDIO_BYTES) throw new Error(`Con ${Math.round(A.dur)} s el audio no cabe en 1 MB (límite de WhatsApp). Máximo unos ${Math.floor((0.9 * MAX_AUDIO_BYTES * 8) / 12000 / 60)} minutos.`);
-    prog("Extrayendo audio…", 0);
-    // Un audio aparte se corta donde el usuario quiera: se suaviza el corte para evitar clics.
+    if ((bitrate / 8) * A.dur > 0.97 * MAX_AUDIO_BYTES) throw new Error(`With ${Math.round(A.dur)} s of audio, it does not fit within 1 MB (WhatsApp limit). Maximum is about ${Math.floor((0.9 * MAX_AUDIO_BYTES * 8) / 12000 / 60)} minutes.`);
+    prog("Extracting audio…", 0);
+    // A separate audio track is cut at the selected point: a fade is applied to prevent clicks.
     const pcm = await extractAudio(A.file, A.start, A.dur, A.file !== an.visual.file ? 8 : 0);
     checkAbort(signal);
-    prog("Codificando audio…", 0.05);
+    prog("Encoding audio…", 0.05);
     const { packets, preSkip, config } = await encodeOpus(pcm, bitrate);
     const ogg = buildOggOpus(packets, preSkip, pcm.length);
-    if (ogg.length > MAX_AUDIO_BYTES) throw new Error(`El audio pesa ${Math.round(ogg.length / 1000)} KB (máximo 1000 KB)`);
+    if (ogg.length > MAX_AUDIO_BYTES) throw new Error(`The audio weighs ${Math.round(ogg.length / 1000)} KB (maximum 1000 KB)`);
     const soundSha = await sha256b64(ogg);
     const oggCheck = await verifyOgg(ogg);
     log(oggCheck.ok ? "info" : "error", "audio:ogg", { bytes: ogg.length, paquetes: packets.length, preSkip, config, verificacion: oggCheck, soundSha256: soundSha });
-    if (!oggCheck.ok) throw new Error("El audio generado no se puede reproducir: " + oggCheck.error);
+    if (!oggCheck.ok) throw new Error("The generated audio cannot be played: " + oggCheck.error);
 
     const exifMeta = await stickerMeta({ packName, publisher, soundSha });
     const w = await encodeWebp(an, side, fps, exifMeta, { onProgress: prog, signal, syncMs, still });
@@ -933,11 +933,11 @@
       msTotal: Math.round(performance.now() - t0),
     };
     log("info", "crear:resultado", info);
-    prog("Listo", 1);
+    prog("Ready", 1);
     return { webp: new Blob([w.bytes], { type: "image/webp" }), ogg: new Blob([ogg], { type: "audio/ogg; codecs=opus" }), info };
   }
 
-  // Atajo (pruebas): analizar + elegir (automático o fijo) + crear.
+  // Shortcut (tests): analyze + choose (automatic or fixed) + crear.
   async function convert({ file, start = 0, duration, mode = "ajustar", visual, audio, fit, still = false, syncMs = 0, side = "auto", fps = "auto", onProgress, signal }) {
     const an = await analyze({ file, start, duration, mode, visual, audio, fit, onProgress, signal });
     try {
@@ -946,7 +946,7 @@
         const ok = an.cells.filter((x) => (side === "auto" || x.side === +side) && (fps === "auto" || x.fps === +fps) && x.estado !== "no" && x.estado !== "fuera");
         c = ok.sort((x, y) => y.score - x.score)[0];
       }
-      if (!c) throw new Error("Ninguna combinación cabe en 1 MB para este tramo");
+      if (!c) throw new Error("No combination fits within 1 MB for this segment");
       const r = await create(an, { side: c.side, fps: c.fps, syncMs, still, onProgress, signal });
       r.analysis = { auto: an.auto, cells: an.cells, ms: an.ms, captureFps: an.captureFps, captureSide: an.captureSide };
       return r;
@@ -955,7 +955,7 @@
     }
   }
 
-  // Comprobaciones del navegador para el diagnóstico.
+  // Browser checks for diagnostics.
   async function capabilities() {
     const out = { offscreenCanvas: typeof OffscreenCanvas !== "undefined", webCodecsAudio: typeof AudioEncoder !== "undefined" };
     try {

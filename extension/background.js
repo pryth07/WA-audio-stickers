@@ -1,8 +1,8 @@
-// Botón de la extensión: abre/cierra el panel dentro de WhatsApp Web.
+// Extension button: opens/closes the panel inside WhatsApp Web.
 const WA_URL = "https://web.whatsapp.com/";
 
 async function logToStorage(level, event, data) {
-  const entry = { ts: new Date().toISOString(), level, event, run: null, session: "fondo", data };
+  const entry = { ts: new Date().toISOString(), level, event, run: null, session: "background", data };
   const { log = [] } = await chrome.storage.local.get({ log: [] });
   log.push(entry);
   await chrome.storage.local.set({ log: log.slice(-5000) });
@@ -12,8 +12,8 @@ async function togglePanelIn(tabId) {
   try {
     await chrome.tabs.sendMessage(tabId, { waas: "togglePanel" });
   } catch (e) {
-    // La pestaña se abrió antes de instalar/recargar la extensión: no tiene los scripts.
-    await logToStorage("warn", "fondo:pestana-sin-scripts", { error: String(e && e.message || e) });
+    // The tab was opened before the extension was installed/reloaded and does not have the scripts.
+    await logToStorage("warn", "background:tab-without-scripts", { error: String(e && e.message || e) });
     await chrome.tabs.reload(tabId);
     pendingOpen.add(tabId);
   }
@@ -33,7 +33,7 @@ chrome.action.onClicked.addListener(async (tab) => {
     const created = await chrome.tabs.create({ url: WA_URL });
     pendingOpen.add(created.id);
   } catch (e) {
-    await logToStorage("error", "fondo:error-boton", { error: String(e && e.stack || e) });
+    await logToStorage("error", "background:button-error", { error: String(e && e.stack || e) });
   }
 });
 
